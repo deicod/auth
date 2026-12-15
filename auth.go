@@ -1,6 +1,7 @@
 // Package auth is the main entry point for the authentication service.
 // It defines the Service interface, configuration, and factory methods
-// to instantiate the service with different backends (Mongo, Postgres, SQLite).
+// for MongoDB, PostgreSQL and SQLite. ManagementService also supports
+// verification email resends and authenticated password changes.
 package auth
 
 import (

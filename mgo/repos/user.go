@@ -127,6 +127,22 @@ func validateUserUpdateFields(fields bson.M) error {
 	return nil
 }
 
+// ChangePasswordHash updates credentials only if the verified hash is still current.
+func (r *UserRepository) ChangePasswordHash(ctx context.Context, id bson.ObjectID, oldHash, newHash string, updatedAt time.Time) error {
+	ctx, cancel := r.withContext(ctx)
+	defer cancel()
+
+	result, err := r.coll.UpdateOne(ctx, bson.M{"_id": id, "password_hash": oldHash},
+		bson.M{"$set": bson.M{"password_hash": newHash, "updated_at": updatedAt}})
+	if err != nil {
+		return userError(err, "mgo.user.change_password")
+	}
+	if result.MatchedCount == 0 {
+		return core.ErrInvalidCredentials
+	}
+	return nil
+}
+
 func (r *UserRepository) DeleteByID(ctx context.Context, id bson.ObjectID) error {
 	ctx, cancel := r.withContext(ctx)
 	defer cancel()

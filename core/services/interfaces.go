@@ -87,6 +87,13 @@ type UserStore interface {
 	UpdateFields(ctx context.Context, id core.ID, fields map[string]interface{}) error
 }
 
+// PasswordChangeStore is the additional user store capability required by
+// ChangePassword. The update must atomically match the previously verified
+// hash and return core.ErrInvalidCredentials if it no longer matches.
+type PasswordChangeStore interface {
+	ChangePasswordHash(ctx context.Context, id core.ID, oldHash, newHash string, updatedAt time.Time) error
+}
+
 type SessionStore interface {
 	Create(ctx context.Context, params CreateSessionParams) (core.Session, error)
 	FindByTokenHash(ctx context.Context, hash string) (core.Session, error)

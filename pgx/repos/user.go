@@ -138,6 +138,22 @@ func (r *UserRepository) UpdateFields(ctx context.Context, id uuid.UUID, fields 
 	return nil
 }
 
+// ChangePasswordHash updates credentials only if the verified hash is still current.
+func (r *UserRepository) ChangePasswordHash(ctx context.Context, id uuid.UUID, oldHash, newHash string, updatedAt time.Time) error {
+	ctx, cancel := r.withContext(ctx)
+	defer cancel()
+
+	result, err := r.pool.Exec(ctx, `UPDATE users SET password_hash=$1, updated_at=$2 WHERE id=$3 AND password_hash=$4`,
+		newHash, updatedAt, id, oldHash)
+	if err != nil {
+		return userError(err, "pgx.user.change_password")
+	}
+	if result.RowsAffected() == 0 {
+		return core.ErrInvalidCredentials
+	}
+	return nil
+}
+
 func (r *UserRepository) DeleteByID(ctx context.Context, id uuid.UUID) error {
 	ctx, cancel := r.withContext(ctx)
 	defer cancel()

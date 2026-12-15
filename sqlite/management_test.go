@@ -10,6 +10,7 @@ import (
 
 	"github.com/deicod/auth/config"
 	"github.com/deicod/auth/core"
+	"github.com/deicod/auth/email"
 	"github.com/deicod/auth/internal/authtest"
 	"github.com/deicod/auth/sqlite/repos"
 	modernsqlite "modernc.org/sqlite"
@@ -17,6 +18,11 @@ import (
 )
 
 func testManagementService(t *testing.T) (*Service, *sql.DB) {
+	t.Helper()
+	return testServiceWithMailer(t, nil)
+}
+
+func testServiceWithMailer(t *testing.T, mailer email.Sender) (*Service, *sql.DB) {
 	t.Helper()
 	ctx := context.Background()
 	cfg := DefaultConfig()
@@ -30,10 +36,10 @@ func testManagementService(t *testing.T) (*Service, *sql.DB) {
 	if _, err := external.ExecContext(ctx, `PRAGMA journal_mode=WAL`); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := NewService(ctx, ServiceConfig{
+	svc, err := NewServiceWithMailer(ctx, ServiceConfig{
 		Sqlite: cfg,
 		Argon2: config.Argon2{Time: 1, Memory: 1024, Threads: 1, KeyLen: 32},
-	})
+	}, mailer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,6 +66,13 @@ func testDB(db repos.DBTX) authtest.DB {
 			return db.QueryRowContext(ctx, query, convert(args)...)
 		},
 	}
+}
+
+func TestAccountFlows(t *testing.T) {
+	authtest.RunAccountFlows(t, func(mailer email.Sender) authtest.Service {
+		svc, _ := testServiceWithMailer(t, mailer)
+		return svc
+	})
 }
 
 func TestManagementContract(t *testing.T) {

@@ -32,7 +32,7 @@ type AuthService struct {
 
 const (
 	maxPasswordLength = 1024
-	maxEmailLength    = 254
+	maxEmailLength    = core.MaxEmailLength
 	// Limit token size to prevent hash/DB DoS from oversized inputs.
 	// Single source of truth is core.MaxTokenLength (also enforced by the
 	// HTTP layer before parsing Authorization headers).
@@ -273,6 +273,54 @@ func (s *AuthService) verifyEmail(ctx context.Context, cmd core.VerifyEmailComma
 	return core.VerifyEmailResult{User: core.NewUserPublic(user)}, nil
 }
 
+// ResendVerificationEmail accepts requests without exposing account state or
+// delivery failures. Only the input length limit is reported to the caller.
+func (s *AuthService) ResendVerificationEmail(_ context.Context, cmd core.ResendVerificationEmailCommand) error {
+	if len(cmd.Email) > maxEmailLength {
+		return fmt.Errorf("%w: email too long", core.ErrInvalidInput)
+	}
+	email := normalizeEmail(cmd.Email)
+	if len(email) > maxEmailLength || !isValidEmail(email) {
+		return nil
+	}
+
+	// Keep even the lookup off the request path, independent of cancellation.
+	go s.resendVerificationEmail(email)
+	return nil
+}
+
+func (s *AuthService) resendVerificationEmail(email string) {
+	ctx, cancel := context.WithTimeout(context.Background(), asyncTaskTimeout)
+	defer cancel()
+
+	// Dependency errors can contain addresses, tokens or entire delivery URLs.
+	user, err := s.stores.Users.FindByEmail(ctx, email)
+	if err != nil {
+		if !errors.Is(err, core.ErrUserNotFound) {
+			log.Print("verification resend: user lookup failed")
+		}
+		return
+	}
+	if user.IsVerified {
+		return
+	}
+	token, id, err := s.issueVerification(ctx, user)
+	if err != nil {
+		log.Print("verification resend: token issuance failed")
+		return
+	}
+	if err := s.mailer.SendVerification(ctx, user, token); err != nil {
+		log.Print("verification resend: delivery failed")
+		// Delivery may have exhausted its deadline. Remove only this attempt,
+		// leaving the account and any previously delivered links intact.
+		cleanupCtx, stop := context.WithTimeout(context.Background(), s.syncTaskTimeout)
+		defer stop()
+		if err := s.stores.Verifications.DeleteByID(cleanupCtx, id); err != nil {
+			log.Print("verification resend: token cleanup failed")
+		}
+	}
+}
+
 func (s *AuthService) ForgotPassword(ctx context.Context, cmd core.ForgotPasswordCommand) error {
 	if len(cmd.Email) > maxEmailLength {
 		return fmt.Errorf("%w: email too long", core.ErrInvalidInput)
@@ -368,11 +416,15 @@ func (s *AuthService) resetPassword(ctx context.Context, cmd core.ResetPasswordC
 	}); err != nil {
 		return core.UserPublic{}, err
 	}
-	if err := s.stores.Sessions.RevokeByUser(ctx, token.UserID); err != nil {
+	return s.finishPasswordChange(ctx, token.UserID)
+}
+
+func (s *AuthService) finishPasswordChange(ctx context.Context, userID core.ID) (core.UserPublic, error) {
+	if err := s.stores.Sessions.RevokeByUser(ctx, userID); err != nil {
 		return core.UserPublic{}, err
 	}
 
-	user, err := s.stores.Users.FindByID(ctx, token.UserID)
+	user, err := s.stores.Users.FindByID(ctx, userID)
 	if err != nil {
 		return core.UserPublic{}, err
 	}
@@ -380,24 +432,9 @@ func (s *AuthService) resetPassword(ctx context.Context, cmd core.ResetPasswordC
 }
 
 func (s *AuthService) InitiateEmailChange(ctx context.Context, cmd core.ChangeEmailCommand) error {
-	// SECURITY: Reject oversized passwords before any DB lookup or Argon2
-	// verification (including the dummy-hash verification on the not-found
-	// path). Argon2 cost scales with input size, so verifying first would let
-	// an authenticated caller burn CPU with ~1MB passwords.
-	if len(cmd.Password) > maxPasswordLength {
-		return core.ErrInvalidCredentials
-	}
-	user, err := s.stores.Users.FindByID(ctx, cmd.UserID)
+	user, err := s.userWithPassword(ctx, cmd.UserID, cmd.Password)
 	if err != nil {
-		if errors.Is(err, core.ErrUserNotFound) {
-			_ = s.hasher.Verify(s.dummyHash, cmd.Password)
-			return core.ErrInvalidCredentials
-		}
 		return err
-	}
-
-	if err := s.hasher.Verify(user.PasswordHash, cmd.Password); err != nil {
-		return core.ErrInvalidCredentials
 	}
 
 	if len(cmd.NewEmail) > maxEmailLength {

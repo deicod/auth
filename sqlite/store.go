@@ -76,6 +76,12 @@ func (s *userStore) UpdateFields(ctx context.Context, id core.ID, fields map[str
 	return s.repo.UpdateFields(ctx, string(id), fields)
 }
 
+var _ services.PasswordChangeStore = (*userStore)(nil)
+
+func (s *userStore) ChangePasswordHash(ctx context.Context, id core.ID, oldHash, newHash string, updatedAt time.Time) error {
+	return s.repo.ChangePasswordHash(ctx, string(id), oldHash, newHash, updatedAt)
+}
+
 type sessionStore struct {
 	repo *repos.SessionRepository
 }

@@ -25,21 +25,51 @@ func NewManagementService(auth *AuthService) *ManagementService {
 // modifying the user. Missing users and mismatches have the same error and hash
 // verification work. Oversized passwords fail before database or hashing work.
 func (s *ManagementService) VerifyPassword(ctx context.Context, userID core.ID, password string) error {
+	_, err := s.auth.userWithPassword(ctx, userID, password)
+	return err
+}
+
+func (s *AuthService) userWithPassword(ctx context.Context, userID core.ID, password string) (core.User, error) {
 	if len(password) > maxPasswordLength {
-		return core.ErrInvalidCredentials
+		return core.User{}, core.ErrInvalidCredentials
 	}
-	user, err := s.auth.stores.Users.FindByID(ctx, userID)
+	user, err := s.stores.Users.FindByID(ctx, userID)
 	if err != nil {
 		if errors.Is(err, core.ErrUserNotFound) {
-			_ = s.auth.hasher.Verify(s.auth.dummyHash, password)
-			return core.ErrInvalidCredentials
+			_ = s.hasher.Verify(s.dummyHash, password)
+			return core.User{}, core.ErrInvalidCredentials
 		}
-		return err
+		return core.User{}, err
 	}
-	if err := s.auth.hasher.Verify(user.PasswordHash, password); err != nil {
-		return core.ErrInvalidCredentials
+	if err := s.hasher.Verify(user.PasswordHash, password); err != nil {
+		return core.User{}, core.ErrInvalidCredentials
 	}
-	return nil
+	return user, nil
+}
+
+// ChangePassword verifies the current password, changes the hash and revokes
+// all sessions, including the caller's. Use a transaction for atomicity across
+// the user and session stores. Custom user stores must implement PasswordChangeStore.
+func (s *ManagementService) ChangePassword(ctx context.Context, cmd core.ChangePasswordCommand) (core.UserPublic, error) {
+	if err := validatePassword(cmd.NewPassword, s.auth.passwordCfg); err != nil {
+		return core.UserPublic{}, err
+	}
+	user, err := s.auth.userWithPassword(ctx, cmd.UserID, cmd.CurrentPassword)
+	if err != nil {
+		return core.UserPublic{}, err
+	}
+	store, ok := s.auth.stores.Users.(PasswordChangeStore)
+	if !ok {
+		return core.UserPublic{}, fmt.Errorf("conditional password update: %w", errors.ErrUnsupported)
+	}
+	hash, err := s.auth.hasher.Hash(cmd.NewPassword)
+	if err != nil {
+		return core.UserPublic{}, err
+	}
+	if err := store.ChangePasswordHash(ctx, user.ID, user.PasswordHash, hash, time.Now().UTC()); err != nil {
+		return core.UserPublic{}, err
+	}
+	return s.auth.finishPasswordChange(ctx, user.ID)
 }
 
 // RevokeSessionsByUser revokes all of a user's sessions. Repeated calls, and

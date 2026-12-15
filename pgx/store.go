@@ -90,6 +90,16 @@ func (s *userStore) UpdateFields(ctx context.Context, id core.ID, fields map[str
 	return s.repo.UpdateFields(ctx, uuid, fields)
 }
 
+var _ services.PasswordChangeStore = (*userStore)(nil)
+
+func (s *userStore) ChangePasswordHash(ctx context.Context, id core.ID, oldHash, newHash string, updatedAt time.Time) error {
+	userID, err := pgxmodels.UUIDFromCore(id)
+	if err != nil {
+		return core.ErrInvalidCredentials
+	}
+	return s.repo.ChangePasswordHash(ctx, userID, oldHash, newHash, updatedAt)
+}
+
 type sessionStore struct {
 	repo *repos.SessionRepository
 }
