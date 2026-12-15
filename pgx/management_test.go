@@ -12,6 +12,7 @@ import (
 
 	"github.com/deicod/auth/config"
 	"github.com/deicod/auth/core"
+	"github.com/deicod/auth/email"
 	"github.com/deicod/auth/internal/authtest"
 	"github.com/deicod/auth/pgx/models"
 	"github.com/deicod/auth/pgx/repos"
@@ -65,13 +66,18 @@ func testPool(t *testing.T) (*pgxpool.Pool, string) {
 
 func testManagementService(t *testing.T) (*Service, *pgxpool.Pool) {
 	t.Helper()
+	return testServiceWithMailer(t, nil)
+}
+
+func testServiceWithMailer(t *testing.T, mailer email.Sender) (*Service, *pgxpool.Pool) {
+	t.Helper()
 	external, dsn := testPool(t)
 	cfg := DefaultConfig()
 	cfg.DSN = dsn
-	svc, err := NewService(context.Background(), ServiceConfig{
+	svc, err := NewServiceWithMailer(context.Background(), ServiceConfig{
 		Pgx:    cfg,
 		Argon2: config.Argon2{Time: 1, Memory: 1024, Threads: 1, KeyLen: 32},
-	})
+	}, mailer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,6 +109,13 @@ func replacePlaceholders(query string) string {
 		}
 	}
 	return out.String()
+}
+
+func TestAccountFlows(t *testing.T) {
+	authtest.RunAccountFlows(t, func(mailer email.Sender) authtest.Service {
+		svc, _ := testServiceWithMailer(t, mailer)
+		return svc
+	})
 }
 
 func TestManagementContract(t *testing.T) {

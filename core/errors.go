@@ -2,6 +2,9 @@ package core
 
 import "errors"
 
+// MaxEmailLength bounds the input in bytes before email normalization.
+const MaxEmailLength = 254
+
 // MaxTokenLength bounds every accepted token (session, verification, reset,
 // email-change). It is enforced before hashing or DB work to prevent hash/DB
 // DoS from oversized inputs, and before parsing raw Authorization headers.

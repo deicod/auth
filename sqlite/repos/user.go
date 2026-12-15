@@ -198,6 +198,26 @@ func (r *UserRepository) UpdateFields(ctx context.Context, id string, fields map
 	return nil
 }
 
+// ChangePasswordHash updates credentials only if the verified hash is still current.
+func (r *UserRepository) ChangePasswordHash(ctx context.Context, id string, oldHash, newHash string, updatedAt time.Time) error {
+	ctx, cancel := r.withContext(ctx)
+	defer cancel()
+
+	result, err := r.db.ExecContext(ctx, `UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ? AND password_hash = ?`,
+		newHash, formatTime(updatedAt), id, oldHash)
+	if err != nil {
+		return userError(err, "sqlite.user.change_password")
+	}
+	rows, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if rows == 0 {
+		return core.ErrInvalidCredentials
+	}
+	return nil
+}
+
 // DeleteByID removes a user by ID.
 func (r *UserRepository) DeleteByID(ctx context.Context, id string) error {
 	ctx, cancel := r.withContext(ctx)

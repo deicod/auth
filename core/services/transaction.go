@@ -6,7 +6,8 @@ import (
 	"github.com/deicod/auth/core"
 )
 
-// Transaction exposes synchronous operations bound to one backend transaction.
+// Transaction exposes synchronous operations, including ChangePassword, bound
+// to one backend transaction. Email delivery and resends stay outside the binding.
 // It must not outlive that transaction or be used concurrently. Abort the unit
 // of work on any error. Use a backend's WithTx or InTx to obtain this object.
 type Transaction struct {

@@ -9,19 +9,21 @@
 `github.com/deicod/auth` is a storage-agnostic authentication module that bundles the domain model, services and HTTP transport needed for user registration, login, email verification, password resets and email change flows. The package exposes an `auth.Service` interface while letting you pick the persistence layer (`mgo` for MongoDB, `pgx` for PostgreSQL or `sqlite` for SQLite) at runtime. All three backends also provide optional management and transaction capabilities.
 
 ## Highlights
-- `auth.Service` defines the full authentication surface (register, login, forgot/reset password, email verification/change) and can be backed by MongoDB, PostgreSQL or SQLite without touching the rest of your code.
+- `auth.Service` defines the common authentication operations (register, login, forgot/reset password, email verification/change) for MongoDB, PostgreSQL and SQLite.
 - `core` holds the shared commands, results, errors and user/session representations to keep handlers and services storage-neutral.
-- Ready-to-use HTTP handlers (`handlers.AuthHandlers`) turn the service into JSON endpoints for `/register`, `/login`, `/logout`, `/me`, email verification and password reset workflows.
+- Ready-to-use HTTP handlers (`handlers.AuthHandlers`) provide JSON endpoints for registration, login, sessions, email verification and resends, password resets and authenticated password changes.
 - Security defaults baked in: Argon2id password hashing, opaque session tokens, short-lived verification/reset/email-change tokens and SMTP integrations for transactional emails.
 - Rich configuration via `auth.Config` with sensible defaults plus knobs for session lifetime, token TTLs, Argon2 parameters and mail transport.
 - PGX backend ships with embedded SQL migrations, while the Mongo backend wires collections, indexes and repositories for you.
 
 ## Management and shared transactions
 
-`auth.NewManagementService` (or `NewManagementServiceWithMailer`) adds sessionless
-password verification, user-wide session revocation, validated username updates
-and role updates for MongoDB, PostgreSQL and SQLite. The existing `auth.Service` interface
-and factories retain their signatures.
+`auth.NewManagementService` (or `NewManagementServiceWithMailer`) adds
+verification email resends, authenticated password changes, sessionless password
+verification, user-wide session revocation, and username and role updates on all
+three backends. The existing `auth.Service` interface and factories retain their
+signatures. Custom implementations of `auth.ManagementService` need the two
+[new methods](docs/management.md#account-management).
 
 SQL services expose `WithTx(ctx, tx)` for an existing `pgx.Tx` or `*sql.Tx`.
 MongoDB exposes `WithTx(ctx)` for an active native session transaction; it requires
@@ -124,8 +126,10 @@ func main() {
     mux.Handle("/auth/logout", authHandlers.Logout())
     mux.Handle("/auth/me", authHandlers.Me())
     mux.Handle("/auth/verify", authHandlers.VerifyEmail())
+    mux.Handle("POST /auth/resend-verification", authHandlers.ResendVerificationEmail())
     mux.Handle("/auth/forgot", authHandlers.ForgotPassword())
     mux.Handle("/auth/reset", authHandlers.ResetPassword())
+    mux.Handle("POST /auth/change-password", authHandlers.ChangePassword())
     mux.Handle("/auth/email-change", authHandlers.InitiateEmailChange())
     mux.Handle("/auth/email-confirm", authHandlers.ConfirmEmailChange())
 
@@ -150,7 +154,7 @@ curl -X POST http://localhost:8080/auth/register \
 # => {"user":{"id":"...","email":"alice@example.com","username":"alice"},"session":{"id":"...","expires_at":"..."},"token":"opaque-session-token"}
 ```
 
-Emails are sent only when `cfg.Email.Host` is set. Without SMTP configuration the service still works, but verification/reset tokens are stored and must be delivered manually for testing.
+Configure `cfg.Email.Host` or supply a custom sender to deliver mail. The default no-op sender discards messages. Only token hashes are persisted.
 
 ## Example: PostgreSQL Backend (`pgx`)
 
@@ -190,8 +194,10 @@ func main() {
     router.Handle("/auth/logout", authHandlers.Logout())
     router.Handle("/auth/me", authHandlers.Me())
     router.Handle("/auth/verify", authHandlers.VerifyEmail())
+    router.Handle("POST /auth/resend-verification", authHandlers.ResendVerificationEmail())
     router.Handle("/auth/forgot", authHandlers.ForgotPassword())
     router.Handle("/auth/reset", authHandlers.ResetPassword())
+    router.Handle("POST /auth/change-password", authHandlers.ChangePassword())
     router.Handle("/auth/email-change", authHandlers.InitiateEmailChange())
     router.Handle("/auth/email-confirm", authHandlers.ConfirmEmailChange())
 
@@ -228,13 +234,21 @@ func main() {
 	cfg.Backend = auth.BackendSQLite
 	cfg.Sqlite.DSN = "file:auth.db?_foreign_keys=on"
 
-	svc, err := auth.NewService(ctx, cfg)
+	svc, err := auth.NewManagementService(ctx, cfg)
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer closeService(ctx, svc)
+	defer svc.Close(ctx)
 
-	// mount handlers...
+	h := handlers.New(svc)
+	mux := http.NewServeMux()
+	mux.Handle("POST /auth/register", h.Register())
+	mux.Handle("POST /auth/login", h.Login())
+	mux.Handle("POST /auth/verify", h.VerifyEmail())
+	mux.Handle("POST /auth/resend-verification", h.ResendVerificationEmail())
+	mux.Handle("POST /auth/change-password", h.ChangePassword())
+	// Mount the remaining handlers as in the examples above.
+	log.Fatal(http.ListenAndServe(":8080", mux))
 }
 ```
 
@@ -249,10 +263,28 @@ All handlers accept/return JSON and bubble up `core` errors with appropriate HTT
 | `Logout()` | `POST /auth/logout` | Bearer token header | `204 No Content`. | 20 req/min |
 | `Me()` | `GET /auth/me` | Bearer token header | `{user, session}`. | 60 req/min |
 | `VerifyEmail()` | `POST /auth/verify` | `{token}` | `core.VerifyEmailResult`. | 5 req/min |
+| `ResendVerificationEmail()` | `POST /auth/resend-verification` | `{email}` | `202 {"status":"email_sent"}`. | 5 req/min |
 | `ForgotPassword()` | `POST /auth/forgot` | `{email}` | `{"status":"email_sent"}`. | 5 req/min |
 | `ResetPassword()` | `POST /auth/reset` | `{token, new_password}` | `core.UserPublic`. | 5 req/min |
+| `ChangePassword()` | `POST /auth/change-password` | Bearer token header and `{current_password, new_password}` | `200` with `core.UserPublic`. Sign in again. | 5 req/min |
 | `InitiateEmailChange()` | `POST /auth/email-change` | `{user_id, password, new_email}` | `{"status":"email_sent"}`. | 5 req/min |
 | `ConfirmEmailChange()` | `POST /auth/email-confirm` | `{token}` | `core.ChangeEmailResult`. | 5 req/min |
+
+**Resend verification** accepts an email without a session. The response is the
+same for unknown, verified and unverified addresses, even if delivery fails.
+Only unverified accounts receive a fresh token. Existing links remain usable
+until consumed or expired. Malformed JSON and addresses over 254 bytes return
+`400`. A `202` response acknowledges the request without guaranteeing delivery.
+
+**Change password** requires `Authorization: Bearer <token>`. The session
+identifies the account. Supplying `user_id` in JSON returns `400`, as does a
+new password that fails validation. An invalid session or incorrect current
+password returns `401`. Success revokes all sessions, including the current one.
+
+Both handlers work with the built-in services returned by `auth.NewService`
+and the management factories. For custom services, `handlers.New` checks each
+capability independently. A missing method gives `501` on that endpoint only.
+Each endpoint has its own rate limit and returns `429` when exceeded.
 
 Use the helpers in `core/errors.go` to distinguish conflicts, bad requests, unauthorized cases, etc., if you need to customize error rendering.
 
@@ -282,7 +314,7 @@ mux.Handle("/profile", requireAuth(http.HandlerFunc(func(w http.ResponseWriter, 
 ## Tokens, Sessions and Email
 
 - Sessions store a hashed token plus metadata (IP, user-agent) and respect `config.Session.Length`.
-- Password resets revoke all of the user's existing sessions to force fresh logins.
+- Password resets and authenticated password changes revoke all of the user's existing sessions to force fresh logins.
 - Verification, password reset and email-change tokens are short-lived; customize TTLs through `cfg.Tokens`.
 - Passwords use Argon2id (via `cfg.Argon2`). Raising `Memory` or `Time` enforces stronger hashing requirements.
 - Set `cfg.Email` to an SMTP server (host, port, credentials, `UseSSL`) to enable automated verification/reset/email-change emails. With an empty host, the `email.NopSender` satisfies the interface so the flows still succeed in tests.
@@ -320,5 +352,5 @@ Service methods return errors from `core/errors.go` (`ErrEmailExists`, `ErrInval
 
 ## Development Tips
 - When switching backends, reuse the same handlers and only change `cfg.Backend` plus backend-specific config.
-- For integration tests, keep SMTP disabled and read verification/reset tokens directly from the database collections/tables.
+- For integration tests, inject a concurrency-safe `email.Sender` to capture verification and reset tokens. The database contains only hashes.
 - The service implementations expose `Close(context.Context) error`; type-assert the returned `auth.Service` if you need to cleanly close Mongo clients or pgx pools at shutdown.

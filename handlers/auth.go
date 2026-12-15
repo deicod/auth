@@ -45,7 +45,9 @@ type rateLimitKey struct {
 }
 
 type AuthHandlers struct {
-	svc authpkg.Service
+	svc      authpkg.Service
+	resender verificationResender
+	changer  passwordChanger
 	// TrustedProxies is a list of trusted IP addresses or CIDR ranges.
 	// If empty, X-Forwarded-For and X-Real-IP headers are TRUSTED (default-allow).
 	// To secure the application, you must configure this list.
@@ -62,9 +64,15 @@ type AuthHandlers struct {
 	cleanupIter uint64
 }
 
+// New detects the optional resend and password change capabilities separately.
+// Only handlers for unsupported capabilities return HTTP 501.
 func New(svc authpkg.Service) *AuthHandlers {
+	resender, _ := svc.(verificationResender)
+	changer, _ := svc.(passwordChanger)
 	return &AuthHandlers{
 		svc:      svc,
+		resender: resender,
+		changer:  changer,
 		visitors: make(map[rateLimitKey]visitor),
 	}
 }
@@ -365,6 +373,10 @@ func (h *AuthHandlers) writeServiceError(w http.ResponseWriter, err error) {
 }
 
 func decodeJSON(w http.ResponseWriter, r *http.Request, dst interface{}) error {
+	return decodeJSONBody(w, r, dst, false)
+}
+
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, requireEOF bool) error {
 	// SECURITY: pass the live ResponseWriter so MaxBytesReader can ask the
 	// server to close the connection when the 1MB limit is exceeded
 	// (requestTooLarge). Passing nil still caps Read, but silently drops
@@ -382,6 +394,13 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, dst interface{}) error {
 			return errors.New("request body required")
 		}
 		return err
+	}
+	if requireEOF {
+		// Reject trailing values, malformed data and oversized trailing whitespace
+		// before starting any account operation.
+		if _, err := dec.Token(); err != io.EOF {
+			return core.ErrInvalidInput
+		}
 	}
 	return nil
 }

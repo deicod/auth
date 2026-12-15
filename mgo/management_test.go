@@ -12,6 +12,8 @@ import (
 
 	"github.com/deicod/auth/config"
 	"github.com/deicod/auth/core"
+	"github.com/deicod/auth/email"
+	"github.com/deicod/auth/internal/authtest"
 	"github.com/deicod/auth/mgo/models"
 	"github.com/deicod/auth/mgo/repos"
 	"go.mongodb.org/mongo-driver/v2/bson"
@@ -28,6 +30,11 @@ type mongoFixture struct {
 }
 
 func newMongoFixture(t *testing.T, env string) *mongoFixture {
+	t.Helper()
+	return newMongoFixtureWithMailer(t, env, nil)
+}
+
+func newMongoFixtureWithMailer(t *testing.T, env string, mailer email.Sender) *mongoFixture {
 	t.Helper()
 	uri := os.Getenv(env)
 	if uri == "" {
@@ -51,7 +58,7 @@ func newMongoFixture(t *testing.T, env string) *mongoFixture {
 		}
 		mongoMust(t, client.Disconnect(cleanupCtx))
 	})
-	svc, err := NewService(ctx, ServiceConfig{Mongo: cfg, Argon2: config.Argon2{Time: 1, Memory: 1024, Threads: 1, KeyLen: 32}})
+	svc, err := NewServiceWithMailer(ctx, ServiceConfig{Mongo: cfg, Argon2: config.Argon2{Time: 1, Memory: 1024, Threads: 1, KeyLen: 32}}, mailer)
 	mongoMust(t, err)
 	t.Cleanup(func() { mongoMust(t, svc.Close(context.Background())) })
 	return &mongoFixture{svc: svc, client: client, db: db, cfg: cfg, ctx: ctx}
@@ -124,6 +131,16 @@ func assertMongoRace(t *testing.T, a, b, conflict error) {
 		return
 	}
 	t.Fatalf("expected one success and one %v, got %v / %v", conflict, a, b)
+}
+
+func TestAccountFlows(t *testing.T) {
+	for _, env := range []string{"AUTH_TEST_MONGO_URI", "AUTH_TEST_MONGO_STANDALONE_URI"} {
+		t.Run(env, func(t *testing.T) {
+			authtest.RunAccountFlows(t, func(mailer email.Sender) authtest.Service {
+				return newMongoFixtureWithMailer(t, env, mailer).svc
+			})
+		})
+	}
 }
 
 func TestMongoManagement(t *testing.T) {
@@ -358,6 +375,13 @@ func TestMongoManagementTransactionAtomicity(t *testing.T) {
 					if err = tx.VerifyPassword(ctx, user.User.ID, mongoPassword); err != nil {
 						return err
 					}
+					_, err = tx.ChangePassword(ctx, core.ChangePasswordCommand{UserID: user.User.ID, CurrentPassword: mongoPassword, NewPassword: mongoNewPassword})
+					if err != nil {
+						return err
+					}
+					if f.snapshot(t, ctx, user.User.ID).ActiveSessions != 0 {
+						t.Fatal("bound password change did not revoke sessions")
+					}
 					if err = tx.RevokeSessionsByUser(ctx, user.User.ID); err != nil {
 						return err
 					}
@@ -386,6 +410,7 @@ func TestMongoManagementTransactionAtomicity(t *testing.T) {
 				}
 				if commit {
 					mongoMust(t, err)
+					mongoMust(t, f.svc.VerifyPassword(f.ctx, user.User.ID, mongoNewPassword))
 					after := f.snapshot(t, f.ctx, user.User.ID)
 					if after.User.Username != "upd_"+user.User.Username || after.User.Role != "admin" || after.ActiveSessions != 0 || f.consumerCount(t, "consumer", user.User.ID) != 1 {
 						t.Fatal("auth and consumer changes did not commit together")

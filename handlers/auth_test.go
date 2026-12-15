@@ -28,6 +28,11 @@ type fakeService struct {
 	loginRes              core.AuthResult
 	verifyEmailErr        error
 	verifyEmailRes        core.VerifyEmailResult
+	resendCmd             core.ResendVerificationEmailCommand
+	resendErr             error
+	changeCmd             core.ChangePasswordCommand
+	changeErr             error
+	changeRes             core.UserPublic
 	forgotPwdErr          error
 	resetPwdErr           error
 	resetPwdRes           core.UserPublic
@@ -45,6 +50,14 @@ func (f *fakeService) Login(context.Context, core.LoginCommand) (core.AuthResult
 }
 func (f *fakeService) VerifyEmail(context.Context, core.VerifyEmailCommand) (core.VerifyEmailResult, error) {
 	return f.verifyEmailRes, f.verifyEmailErr
+}
+func (f *fakeService) ResendVerificationEmail(_ context.Context, cmd core.ResendVerificationEmailCommand) error {
+	f.resendCmd = cmd
+	return f.resendErr
+}
+func (f *fakeService) ChangePassword(_ context.Context, cmd core.ChangePasswordCommand) (core.UserPublic, error) {
+	f.changeCmd = cmd
+	return f.changeRes, f.changeErr
 }
 func (f *fakeService) ForgotPassword(context.Context, core.ForgotPasswordCommand) error {
 	return f.forgotPwdErr

@@ -124,6 +124,14 @@ func (t *Transaction) VerifyPassword(ctx context.Context, userID core.ID, passwo
 	return t.bound.VerifyPassword(ctx, userID, password)
 }
 
+// ChangePassword changes the verified password and revokes sessions in this transaction.
+func (t *Transaction) ChangePassword(ctx context.Context, cmd core.ChangePasswordCommand) (core.UserPublic, error) {
+	if err := t.check(ctx); err != nil {
+		return core.UserPublic{}, err
+	}
+	return t.bound.ChangePassword(ctx, cmd)
+}
+
 // RevokeSessionsByUser idempotently revokes the user's sessions in this transaction.
 func (t *Transaction) RevokeSessionsByUser(ctx context.Context, userID core.ID) error {
 	if err := t.check(ctx); err != nil {

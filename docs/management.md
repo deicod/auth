@@ -1,13 +1,16 @@
 # Management and transactions
 
-All backends expose additive management capabilities. `auth.Service` and
-the existing factories keep their v1.2.0 signatures, so external services and
-HTTP-handler mocks do not need new methods. This change is suitable for a minor
-release; it does not tag or otherwise publish a release.
+All backends expose optional management capabilities. `auth.Service` and
+the existing factories keep their v1.2.0 signatures. External implementations
+of `auth.Service` and existing HTTP-handler mocks still compile. Implementations
+and mocks of `auth.ManagementService` must add `ResendVerificationEmail` and
+`ChangePassword`.
 
 `auth.NewManagementService` and `auth.NewManagementServiceWithMailer` return
 `auth.ManagementService`, which embeds `auth.Service` and adds:
 
+- `ResendVerificationEmail(ctx, core.ResendVerificationEmailCommand) error`
+- `ChangePassword(ctx, core.ChangePasswordCommand) (core.UserPublic, error)`
 - `VerifyPassword(ctx, userID, password) error`
 - `RevokeSessionsByUser(ctx, userID) error`
 - `UpdateUsername(ctx, userID, username) (core.UserPublic, error)`
@@ -25,6 +28,66 @@ global administrator invariants and audit records belong to the consumer.
 | PostgreSQL | Yes | `pgx.Tx` |
 | SQLite | Yes | `*sql.Tx` |
 | MongoDB / PSMDB | Yes, including standalone | `mongo.Session` on a replica set or sharded cluster |
+
+## Account management
+
+### Resend a verification email
+
+```go
+err := svc.ResendVerificationEmail(ctx, core.ResendVerificationEmailCommand{
+    Email: address,
+})
+```
+
+An address longer than `core.MaxEmailLength` (254 bytes before normalization)
+returns `core.ErrInvalidInput`. Other requests return `nil` without revealing
+whether the address is registered or verified. The service trims and lowercases
+the address and skips malformed addresses. Lookup, token issuance and delivery
+run in the background with a 30-second timeout independent of request cancellation.
+This operation is available only outside transaction bindings.
+
+An unverified account receives a fresh token through `email.Sender.SendVerification`.
+Each token has its own `Tokens.VerificationTTL` and only its hash is stored.
+Delivery failure triggers a separate, bounded attempt to remove the new token.
+If cleanup fails, the token expires normally. Resending leaves prior links,
+the account and sessions intact. A custom sender must support concurrent calls
+and keep tokens and links out of logs.
+
+### Change a password
+
+Authenticate the caller and take the user ID from the resulting identity.
+The [HTTP handler](../README.md#http-handlers--json-contracts) does this for
+bearer sessions. Direct management callers must enforce their own authorization.
+
+```go
+updated, err := svc.ChangePassword(ctx, core.ChangePasswordCommand{
+    UserID:          authenticatedUser.ID,
+    CurrentPassword: currentPassword,
+    NewPassword:     newPassword,
+})
+```
+
+The new password follows the registration and reset rules. A failed validation
+returns `core.ErrInvalidInput`. Wrong or oversized current passwords and missing
+users return `core.ErrInvalidCredentials`. Both password inputs have a 1024-byte
+limit checked before storage or hashing. The update matches the hash verified
+by the request, so a concurrent change to that hash causes the stale request to
+fail with `core.ErrInvalidCredentials` before it revokes sessions. Custom user
+stores used with `core/services` need `services.PasswordChangeStore` for this
+operation. Without it, the operation returns an error wrapping `errors.ErrUnsupported`.
+
+Success updates the hash and `updated_at`, revokes every session for that user
+and returns the refreshed public user. The client must sign in again. This flow
+creates no replacement session and neither issues nor consumes a reset token.
+
+Use `bound.ChangePassword(ctx, cmd)` inside `WithTx` or `InTx` to commit or
+roll back the password, session revocations and application writes together.
+It takes the same arguments as the ordinary method. As with other management
+operations, the caller handles policy checks. On MongoDB use the active session
+context. Outside a transaction, a failure during revocation or the final user
+read can occur after the new password has already been stored.
+
+### Other management operations
 
 Password verification uses the same hasher, dummy hash for missing users and
 early password-length bound as login. Missing users, invalid IDs and password
@@ -47,7 +110,7 @@ callback receives the native transaction and the bound auth operations, so it
 can lock and modify its own tables on the same connection. Consumers using a
 different pool must point it at the same migrated auth database/schema.
 
-The bound object exposes only management operations and the three synchronous
+The bound object exposes synchronous management operations and the three
 token-completion operations. It deliberately omits flows that send mail or
 start background work. It reuses the service's cryptographic dependencies and
 dummy hash; binding does not perform additional Argon2 work.

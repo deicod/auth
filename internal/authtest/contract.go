@@ -1,4 +1,4 @@
-// Package authtest contains the shared SQL backend integration contract.
+// Package authtest contains shared backend integration tests.
 package authtest
 
 import (
@@ -16,10 +16,13 @@ import (
 	"github.com/google/uuid"
 )
 
-// Service is the public capability exercised by both SQL backends.
+// Service is the public capability exercised by the backend tests.
 type Service interface {
 	Register(context.Context, core.RegisterCommand) (core.AuthResult, error)
 	Login(context.Context, core.LoginCommand) (core.AuthResult, error)
+	ResendVerificationEmail(context.Context, core.ResendVerificationEmailCommand) error
+	VerifyEmail(context.Context, core.VerifyEmailCommand) (core.VerifyEmailResult, error)
+	ChangePassword(context.Context, core.ChangePasswordCommand) (core.UserPublic, error)
 	AuthenticateSession(context.Context, string) (core.UserPublic, core.SessionPublic, error)
 	VerifyPassword(context.Context, core.ID, string) error
 	RevokeSessionsByUser(context.Context, core.ID) error
@@ -111,6 +114,40 @@ func Run(t *testing.T, b Backend) {
 		}
 		_, _, err = b.Service.AuthenticateSession(ctx, other.Token)
 		must(t, err)
+	})
+
+	t.Run("password_change_transaction", func(t *testing.T) {
+		user := register(t)
+		before := snapshot(t, b.DB, user.User.ID)
+		cmd := core.ChangePasswordCommand{UserID: user.User.ID, CurrentPassword: password, NewPassword: "updated-password"}
+		aborted := errors.New("later consumer failure")
+		err := b.InTx(ctx, func(db DB, bound *services.Transaction) error {
+			if _, err := bound.ChangePassword(ctx, cmd); err != nil {
+				return err
+			}
+			if snapshot(t, db, cmd.UserID).ActiveSessions != 0 {
+				t.Fatal("bound change did not revoke sessions")
+			}
+			if err := bound.VerifyPassword(ctx, cmd.UserID, cmd.NewPassword); err != nil {
+				return err
+			}
+			return aborted
+		})
+		if !errors.Is(err, aborted) {
+			t.Fatalf("rollback: %v", err)
+		}
+		assertSnapshot(t, before, snapshot(t, b.DB, cmd.UserID))
+		tx, err := b.Begin(ctx)
+		must(t, err)
+		defer func() { _ = tx.Rollback() }()
+		_, err = tx.Auth.ChangePassword(ctx, cmd)
+		must(t, err)
+		must(t, tx.Commit())
+		must(t, b.Service.VerifyPassword(ctx, cmd.UserID, cmd.NewPassword))
+		after := snapshot(t, b.DB, cmd.UserID)
+		if after.ActiveSessions != 0 || after.Sessions != before.Sessions {
+			t.Fatal("expected all existing sessions revoked and no new session")
+		}
 	})
 
 	t.Run("username_validation_and_availability", func(t *testing.T) {

@@ -12,11 +12,17 @@ import (
 )
 
 // ManagementService adds optional capabilities without extending Service or
-// requiring changes to existing external implementations and mocks. Management
+// requiring changes to existing Service implementations and mocks. Management
 // operations do not authorize the caller; applications enforce their own policy.
 // For native transactions, use the backend service's WithTx/InTx API.
 type ManagementService interface {
 	Service
+	// ResendVerificationEmail asynchronously sends a fresh link to an
+	// unverified account without disclosing whether the account exists.
+	ResendVerificationEmail(ctx context.Context, cmd core.ResendVerificationEmailCommand) error
+	// ChangePassword verifies the current password and revokes all sessions.
+	// The caller must obtain cmd.UserID from the authenticated identity.
+	ChangePassword(ctx context.Context, cmd core.ChangePasswordCommand) (core.UserPublic, error)
 	VerifyPassword(ctx context.Context, userID core.ID, password string) error
 	RevokeSessionsByUser(ctx context.Context, userID core.ID) error
 	UpdateUsername(ctx context.Context, userID core.ID, username string) (core.UserPublic, error)

@@ -28,6 +28,11 @@ type VerifyEmailCommand struct {
 	Token string
 }
 
+// ResendVerificationEmailCommand requests a fresh verification email.
+type ResendVerificationEmailCommand struct {
+	Email string
+}
+
 type ForgotPasswordCommand struct {
 	Email string
 }
@@ -35,6 +40,14 @@ type ForgotPasswordCommand struct {
 type ResetPasswordCommand struct {
 	Token       string
 	NewPassword string
+}
+
+// ChangePasswordCommand changes the password of the authenticated user.
+// The caller supplies the user ID from the session, never from request data.
+type ChangePasswordCommand struct {
+	UserID          ID
+	CurrentPassword string
+	NewPassword     string
 }
 
 type ChangeEmailCommand struct {

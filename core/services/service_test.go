@@ -772,6 +772,13 @@ func (m *memUserStore) UpdateFields(_ context.Context, id core.ID, fields map[st
 	return nil
 }
 
+func (m *memUserStore) ChangePasswordHash(ctx context.Context, id core.ID, oldHash, newHash string, updatedAt time.Time) error {
+	if user, ok := m.users[id]; !ok || user.PasswordHash != oldHash {
+		return core.ErrInvalidCredentials
+	}
+	return m.UpdateFields(ctx, id, map[string]interface{}{"password_hash": newHash, "updated_at": updatedAt})
+}
+
 type memSessionStore struct {
 	sessions map[core.ID]core.Session
 	nextID   int

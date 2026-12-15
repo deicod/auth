@@ -310,6 +310,8 @@ func TestMongoTransactionContextRequired(t *testing.T) {
 				return nil
 			}
 			operationErrors := []error{tx.VerifyPassword(wrongCtx, user.User.ID, mongoPassword), tx.RevokeSessionsByUser(wrongCtx, user.User.ID)}
+			_, changeErr := tx.ChangePassword(wrongCtx, core.ChangePasswordCommand{})
+			operationErrors = append(operationErrors, changeErr)
 			_, err := tx.UpdateUsername(wrongCtx, user.User.ID, "wrong_context")
 			operationErrors = append(operationErrors, err)
 			_, err = tx.UpdateRole(wrongCtx, user.User.ID, core.RoleAdmin)
@@ -333,6 +335,9 @@ func TestMongoTransactionContextRequired(t *testing.T) {
 	}))
 	if err := bound.VerifyPassword(savedCtx, user.User.ID, mongoPassword); !errors.Is(err, core.ErrTransactionRequired) {
 		t.Fatalf("used binding after commit: %v", err)
+	}
+	if _, err := bound.ChangePassword(savedCtx, core.ChangePasswordCommand{}); !errors.Is(err, core.ErrTransactionRequired) {
+		t.Fatalf("password change after commit: %v", err)
 	}
 	assertMongoSnapshot(t, before, f.snapshot(t, f.ctx, user.User.ID))
 }
